@@ -7,11 +7,25 @@
     "dev": "nuxt dev",
     "generate": "nuxt generate",
     "preview": "nuxt preview",
-    "postinstall": "nuxt prepare"
+    "postinstall": "nuxt prepare",
+    "addandroid": "npx cap add android",
+    "capsync": "npx cap sync android",
+    "apk:dev": "bash scripts/build-apk.sh dev",
+    "apk:prod-wrapper": "bash scripts/build-apk.sh prod-wrapper",
+    "apk:prod-bundle": "bash scripts/build-apk.sh prod-bundle"
   },
   "dependencies": {
     "nuxt": "^4.7.1",
     "vue": "^3.5.46",
-    "vue-router": "^5.5.3"
+    "vue-router": "^5.5.3",
+    "@capacitor/android": "^8.3.0",
+    "@capacitor/app": "^8.1.0",
+    "@capacitor/core": "^8.3.0",
+    "nuxt-mongoose": "^1.1.2"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^8.3.0",
+    "typescript": "^6.0.2",
+    "vue-tsc": "^3.2.6"
   }
 }

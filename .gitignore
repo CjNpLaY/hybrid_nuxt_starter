@@ -22,3 +22,9 @@ logs
 .env
 .env.*
 !.env.example
+
+# scripts/setup-dc.sh 生成的本机文件（dev_container_key 是 SSH 私钥，切勿提交）
+dev_container_key
+temp_ssh_key*
+docker-compose.yml.bak
+Dockerfile.dev-container

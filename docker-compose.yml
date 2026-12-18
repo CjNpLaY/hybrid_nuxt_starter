@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  node:
+    image: ${DOCKER_IMAGE_PROXY:+${DOCKER_IMAGE_PROXY}/}node:24.14.1
+    cap_add:
+      - SYS_PTRACE
+      - MKNOD       # bwrap 可能需要
+    security_opt:
+      - seccomp=unconfined
+      - apparmor=unconfined   # WSL2 一般没有，但写上无害
+    # 卷挂载配置
+    volumes:
+      # 挂载 Docker socket，允许容器内调用宿主机 Docker
+      - /var/run/docker.sock:/var/run/docker.sock
+      # 挂载 Windows 用户桌面（WSL2 宿主机路径），供容器直接拷贝构建产物
+      # WINDOWS_USERNAME 在 .env（compose 自动读取）或 shell 环境变量中设置；
+      # 未设置时静默兜底挂载 Windows 公共桌面（C:\Users\Public\Desktop，出厂必有、无害），
+      # 且容器内 WINDOWS_USERNAME 为空会让 build-apk.sh 自动跳过桌面拷贝
+      - /mnt/c/Users/${WINDOWS_USERNAME:-Public}/Desktop:/mnt/c/Users/${WINDOWS_USERNAME:-Public}/Desktop
+      # 将当前项目目录挂载到容器的 /workspace/<项目名>
+      # 这样宿主机上的代码修改会实时同步到容器内
+      - .:/workspaces/${COMPOSE_PROJECT_NAME}
+      # 命名卷，持久化 node_modules，避免依赖包在挂载时被覆盖
+      - node_modules:/workspaces/${COMPOSE_PROJECT_NAME}/node_modules
+    # 端口映射：宿主机端口:容器端口
+    ports:
+      - "${NODE_PORT:-3000}:3000"
+      - "${NODE_SSH_PORT:-2222}:22"
+    environment:
+      - "WINDOWS_USERNAME=${WINDOWS_USERNAME:-}"
+      - "WSL_PROJECT_PATH=${WSL_PROJECT_PATH:-}"
+
+  mongo:
+    # MongoDB 数据库镜像
+    image: ${DOCKER_IMAGE_PROXY:+${DOCKER_IMAGE_PROXY}/}mongo:8.2.6
+    # attach: false 表示不自动附加到容器的标准输入输出
+    # 适用于后台运行的容器
+    attach: false
+    # 数据卷挂载，确保数据持久化
+    volumes:
+      # MongoDB 数据存储目录，数据库文件保存在这里
+      - mongo_data:/data/db
+      # MongoDB 配置数据目录
+      - mongo_config:/data/configdb
+    # 端口映射，限制为仅本机访问（127.0.0.1）
+    ports:
+      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+
+  nginx:
+    image: ${DOCKER_IMAGE_PROXY:+${DOCKER_IMAGE_PROXY}/}nginx:stable-alpine3.19
+    attach: false
+    ports:
+      - "${NGINX_HTTP_PORT:-8080}:8080"
+      - "${NGINX_HTTPS_PORT:-8443}:8443"
+    volumes: 
+      - "./docker/nginx/dev.conf:/etc/nginx/conf.d/dev.conf"
+    depends_on:
+      - node
+
+# 定义命名卷，供上面的服务使用
+volumes:
+  # MongoDB 数据卷（无需指定 driver，默认使用 local）
+  mongo_data:
+  # MongoDB 配置卷
+  mongo_config:
+  # Node.js 依赖包卷
+  node_modules:
