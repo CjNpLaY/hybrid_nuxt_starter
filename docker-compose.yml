@@ -13,11 +13,6 @@ services:
     volumes:
       # 挂载 Docker socket，允许容器内调用宿主机 Docker
       - /var/run/docker.sock:/var/run/docker.sock
-      # 挂载 Windows 用户桌面（WSL2 宿主机路径），供容器直接拷贝构建产物
-      # WINDOWS_USERNAME 在 .env（compose 自动读取）或 shell 环境变量中设置；
-      # 未设置时静默兜底挂载 Windows 公共桌面（C:\Users\Public\Desktop，出厂必有、无害），
-      # 且容器内 WINDOWS_USERNAME 为空会让 build-apk.sh 自动跳过桌面拷贝
-      - /mnt/c/Users/${WINDOWS_USERNAME:-Public}/Desktop:/mnt/c/Users/${WINDOWS_USERNAME:-Public}/Desktop
       # 将当前项目目录挂载到容器的 /workspace/<项目名>
       # 这样宿主机上的代码修改会实时同步到容器内
       - .:/workspaces/${COMPOSE_PROJECT_NAME}
@@ -25,8 +20,8 @@ services:
       - node_modules:/workspaces/${COMPOSE_PROJECT_NAME}/node_modules
     # 端口映射：宿主机端口:容器端口
     ports:
-      - "${NODE_PORT:-3000}:3000"
-      - "${NODE_SSH_PORT:-2222}:22"
+      - "${DEV_APP_PORT:-23000}:3000"
+      - "${DEV_CONTAINER_SSH_PORT:-22222}:22"
     environment:
       - "WINDOWS_USERNAME=${WINDOWS_USERNAME:-}"
       - "WSL_PROJECT_PATH=${WSL_PROJECT_PATH:-}"
@@ -45,14 +40,14 @@ services:
       - mongo_config:/data/configdb
     # 端口映射，限制为仅本机访问（127.0.0.1）
     ports:
-      - "127.0.0.1:${MONGO_PORT:-27017}:27017"
+      - "127.0.0.1:${DEV_MONGO_PORT:-27017}:27017"
 
   nginx:
     image: ${DOCKER_IMAGE_PROXY:+${DOCKER_IMAGE_PROXY}/}nginx:stable-alpine3.19
     attach: false
     ports:
-      - "${NGINX_HTTP_PORT:-8080}:8080"
-      - "${NGINX_HTTPS_PORT:-8443}:8443"
+      - "${DEV_NGINX_HTTP_PORT:-18080}:8080"
+      - "${DEV_NGINX_HTTPS_PORT:-18443}:8443"
     volumes: 
       - "./docker/nginx/dev.conf:/etc/nginx/conf.d/dev.conf"
     depends_on:

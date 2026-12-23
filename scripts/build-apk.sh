@@ -2,20 +2,28 @@
 set -e
 
 # 用法（推荐通过 npm scripts 调用）：
-#   npm run apk:dev                              开发版：WebView 加载开发服务器 http://localhost:3000
+#   npm run apk:dev                              开发版：WebView 加载开发服务器 http://localhost:<.env 中的 DEV_APP_PORT>
 #   npm run apk:prod-wrapper -- https://xxx      套壳生产版：WebView 直接加载线上服务器，需传入完整域名
 #   npm run apk:prod-bundle                      打包生产版：前端资源打进 apk，API 域名读 .env.prerender
 #
 # 变体通过环境变量注入 capacitor.config.ts：
 #   CAP_SERVER_URL：webview 加载的服务器地址（dev / prod-wrapper）
 #   CAP_BUNDLE=1：不设置 server，WebView 加载打包进 apk 的静态资源（prod-bundle）
+#
+# 脚本会自动完成全部前置步骤，无需手动执行 generate / addandroid / capsync：
+#   - prod-bundle 每次执行 npm run generate；dev / prod-wrapper 仅在 dist/ 缺失时生成一次
+#   - android/ 不存在时自动执行 npm run addandroid 创建安卓工程
+#   - 随后执行 npm run capsync 同步配置与插件
 
 VARIANT="$1"
 SERVER_URL="$2"
 
 case "$VARIANT" in
     dev)
-        export CAP_SERVER_URL="http://localhost:3000"
+        # 宿主机端口由 setup-dc.sh 按空闲情况分配并写入 .env（可能因避让其他项目而递增），
+        # 所以从 .env 读取；没有该值时退回 docker-compose.yml 中的默认端口
+        DEV_PORT=$(sed -n 's/^DEV_APP_PORT=//p' .env 2>/dev/null | tail -1)
+        export CAP_SERVER_URL="http://localhost:${DEV_PORT:-23000}"
         echo "构建开发版，server.url = $CAP_SERVER_URL"
         ;;
     prod-wrapper)
@@ -55,11 +63,23 @@ case "$VARIANT" in
         ;;
 esac
 
-# 打包生产版需要先把前端资源生成到 dist（npm run generate 会通过 --dotenv .env.prerender 注入 API 域名）；
-# dev / wrapper 版 WebView 直接加载远程页面，无需 generate（设置 server.url 后 cap sync 允许 dist 不存在）
+# 生成 dist：
+# - prod-bundle 必须每次生成（前端资源要打进 apk，npm run generate 会通过 --dotenv .env.prerender 注入 API 域名）
+# - dev / wrapper 版 WebView 直接加载远程页面，不使用 dist，已有 dist 时跳过 generate；
+#   但 cap add / cap sync 在 dist 不存在时不会创建 android/app/src/main/assets 目录，导致同步失败，
+#   所以 dist 缺失时先生成一次
 if [[ "$VARIANT" == "prod-bundle" ]]; then
     echo "Running npm run generate..."
     npm run generate
+elif [[ ! -d dist ]]; then
+    echo "dist/ 不存在，先执行一次 npm run generate（dev / prod-wrapper 版的 WebView 不使用 dist，之后无需再生成）..."
+    npm run generate
+fi
+
+# 首次构建时 android 工程尚不存在，先创建
+if [[ ! -d android ]]; then
+    echo "android/ 不存在，Running npm run addandroid..."
+    npm run addandroid
 fi
 
 echo "Running npm run capsync..."
@@ -113,19 +133,11 @@ EOF
 echo "Running cd android/ && ./gradlew assembleDebug --no-daemon..."
 cd android/ && ./gradlew assembleDebug --no-daemon
 
-# 按变体重命名产物，避免不同版本混淆
+# 按变体重命名产物并复制到项目根目录，由使用者自行下载到 Windows
 APK_DIR="app/build/outputs/apk/debug"
 APK_NAME="app-$VARIANT.apk"
-cp "$APK_DIR/app-debug.apk" "$APK_DIR/$APK_NAME"
+cp "$APK_DIR/app-debug.apk" "../$APK_NAME"
 
-# 容器经 docker-compose 挂载了宿主机 /mnt/c（Windows C 盘），直接 cp 即可到达 Windows 桌面。
-# 注意不能用 `docker cp $HOSTNAME:...`：docker cp 的目的端路径由 CLI 进程所在的文件系统解析，
-# CLI 在容器内执行时 /mnt/c 不在容器文件系统里（挂载前），会报目录不存在。
-if [[ -n "$WSL_PROJECT_PATH" && -n "$WINDOWS_USERNAME" && -d "/mnt/c/Users/$WINDOWS_USERNAME/Desktop" ]]; then
-    cp "$APK_DIR/$APK_NAME" "/mnt/c/Users/$WINDOWS_USERNAME/Desktop/"
-    echo "$APK_NAME 已生成，位置在 windows 桌面上"
-else
-    echo "$APK_NAME 已生成，位置在 android/$APK_DIR"
-fi
+echo "$APK_NAME 已生成，位置在项目根目录"
 
 echo "Build completed!"

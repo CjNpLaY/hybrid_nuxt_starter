@@ -6,7 +6,7 @@
 # 为什么要先在 WSL2 环境运行本脚本（为什么必须先运行才能用 trae 开发本项目）：
 #
 # 1. 本项目的开发环境运行在 Docker 容器内（见 docker-compose.yml 的 node 服务），
-#    Trae 采用 SSH 远程开发模式连接 localhost:2222 进入容器开发。
+#    Trae 采用 SSH 远程开发模式连接 localhost:22222 进入容器开发。
 #    但原始 docker-compose.yml 中 node 服务用的是官方 node:24.14.1 镜像，
 #    它既没有 SSH 服务（Trae 连不上），也没有 JDK 21 / Android SDK（项目编译依赖缺失）。
 #
@@ -15,9 +15,9 @@
 #    为 Trae 的 SSH 连接准备好入口。所以不先运行本脚本，Trae 就无法远程连入开发环境。
 #
 # 3. SSH 免密认证依赖密钥对：本脚本生成的公钥被 COPY 进镜像的 authorized_keys，
-#    私钥则拷贝到 Windows 用户目录 /mnt/c/Users/<用户名>/.ssh/dev_container_key，
-#    供 Windows 侧的 Trae 客户端连接 localhost:2222 时认证使用。
-#    拷贝私钥到 /mnt/c、以及用 cmd.exe 读取 Windows 用户名，都必须在 WSL2 内才能完成，
+#    私钥则拷贝到 Windows 用户目录 <用户目录>/.ssh/dev_container_key，
+#    供 Windows 侧的 Trae 客户端连接 localhost:22222 时认证使用。
+#    拷贝私钥到 /mnt/c、以及用 powershell.exe 读取 Windows 用户名，都必须在 WSL2 内才能完成，
 #    这也是脚本强制要求 WSL2 环境的原因。
 #
 # 4. 容器内还需要一次性配置（脚本会在启动容器后写入，不运行就会缺失）：
@@ -82,10 +82,12 @@ fi
 
 progress "准备环境变量 (.env)"
 
-# 获取 Windows 用户名：优先使用环境变量，若不存在则通过 cmd.exe 读取
-# 放在所有步骤之前，因为 .env 写入、Windows 桌面挂载、私钥拷贝都依赖它
+# 获取 Windows 用户名：优先使用环境变量，若不存在则通过 powershell.exe 读取
+# 放在所有步骤之前，因为 .env 写入、私钥拷贝都依赖它
+# 用单引号包裹命令，防止 bash 把 $env:USERNAME 当作自己的变量展开
+# 强制 UTF-8 输出，否则中文用户名会以系统代码页（GBK）编码返回，拼出的路径无效
 if [[ -z "$WINDOWS_USERNAME" ]]; then
-    WINDOWS_USERNAME=$(cmd.exe /c "echo %USERNAME%" 2>/dev/null | tr -d '\r\n')
+    WINDOWS_USERNAME=$(powershell.exe -NoProfile -NonInteractive -Command '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $env:USERNAME' 2>/dev/null | tr -d '\r\n')
 fi
 
 if [[ -z "$WINDOWS_USERNAME" ]]; then
@@ -95,12 +97,27 @@ if [[ -z "$WINDOWS_USERNAME" ]]; then
 fi
 result "Windows 用户名: $WINDOWS_USERNAME"
 
+# 获取 Windows 用户目录：账户名与用户目录名可能不一致（如目录名带 .000、.计算机名 后缀），
+# 所以不拼接 /mnt/c/Users/$WINDOWS_USERNAME，而是读取 Windows 的 USERPROFILE 再转成 WSL 路径
+# （C:\Users\xxx -> /mnt/c/Users/xxx，由 wslpath 完成）
+if [[ -z "$WINDOWS_HOME" ]]; then
+    userprofile=$(powershell.exe -NoProfile -NonInteractive -Command '[Console]::OutputEncoding=[Text.Encoding]::UTF8; $env:USERPROFILE' 2>/dev/null | tr -d '\r\n')
+    [[ -n "$userprofile" ]] && WINDOWS_HOME="$(wslpath -u "$userprofile")"
+fi
+
+if [[ -z "$WINDOWS_HOME" || ! -d "$WINDOWS_HOME" ]]; then
+    err "无法获取 Windows 用户目录"
+    warn "请确保 WSL2 与 Windows 的互操作功能正常"
+    exit 1
+fi
+result "Windows 用户目录: $WINDOWS_HOME"
+
 # 把项目环境变量写入项目根目录的 .env（已被 git 忽略，属于本机配置）
 # docker compose 会自动读取 .env 做插值，所以两条开发路径共用这一份变量：
 #   trae         —— 本脚本随后直接执行 docker compose
 #   devcontainer —— devcontainer.json 的 initializeCommand 以 --env-only 调用本脚本，
 #                  之后由 IDE 执行 docker compose
-# WINDOWS_USERNAME 用于桌面目录挂载与 build-apk.sh，WSL_PROJECT_PATH 供 build-apk.sh 使用，
+# WSL_PROJECT_PATH 固化项目在 WSL 中的路径，供容器内使用，
 # DOCKER_IMAGE_PROXY 用于拉取镜像（未设置时不写入，避免留下空值）
 # 写入方式为先删旧值再追加（避免 sed 替换串中的转义问题），重复执行安全
 # 容器以 root 身份写入挂载目录，项目内文件（含 .env）可能属于 root，当前用户无法写入
@@ -164,12 +181,15 @@ result "Compose 项目名: $COMPOSE_NAME"
 #   非容器进程（Windows 侧程序等）：无法可靠预知（WSL2 下 ss 有跨 netns 盲区），
 #     由步骤 6 的绑定动作检测，冲突时从报错解析端口、窗口内 +1 重试
 # docker-compose.yml 中 5 个宿主机端口都写成 ${VAR:-默认}，写进 .env 即可覆盖，无需改 compose 文件。
+# 宿主机端口一律取 15000-49151：Windows 动态端口范围若被改成从 1024 起（默认 49152 起），
+# Hyper-V 每次开机会在其中随机保留成块端口（Docker 绑定时报 ports are not available，并非被程序占用）；
+# 留在该区间之外可同时兼容两种动态端口范围设置。容器内端口不受影响，无需改动。
 PORT_WINDOWS=(
-    "NODE_PORT:3000:3009"
-    "NODE_SSH_PORT:2222:2231"
-    "MONGO_PORT:27017:27026"
-    "NGINX_HTTP_PORT:8080:8089"
-    "NGINX_HTTPS_PORT:8443:8452"
+    "DEV_APP_PORT:23000:23009"
+    "DEV_CONTAINER_SSH_PORT:22222:22231"
+    "DEV_MONGO_PORT:27017:27026"
+    "DEV_NGINX_HTTP_PORT:18080:18089"
+    "DEV_NGINX_HTTPS_PORT:18443:18452"
 )
 
 # 收集其他项目容器（含已停止）声明的宿主机端口；本项目自己的容器除外（重跑时会重建）
@@ -248,7 +268,7 @@ done
 if [[ "$ENV_ONLY" == true ]]; then
     printf '\r\033[K'
     echo -e "${GREEN}环境变量已写入 .env，当前生效值：${NC}"
-    grep -E '^(WINDOWS_USERNAME|WSL_PROJECT_PATH|DOCKER_IMAGE_PROXY|COMPOSE_PROJECT_NAME|NODE_PORT|NODE_SSH_PORT|MONGO_PORT|NGINX_HTTP_PORT|NGINX_HTTPS_PORT)=' .env
+    grep -E '^(WINDOWS_USERNAME|WSL_PROJECT_PATH|DOCKER_IMAGE_PROXY|COMPOSE_PROJECT_NAME|DEV_APP_PORT|DEV_CONTAINER_SSH_PORT|DEV_MONGO_PORT|DEV_NGINX_HTTP_PORT|DEV_NGINX_HTTPS_PORT)=' .env
     exit 0
 fi
 
@@ -265,14 +285,13 @@ ssh-keygen -q -t ed25519 -f ./temp_ssh_key -N "" -C "dev-container"
 # 2. 确定用户目录并拷贝私钥到 .ssh 目录
 progress "[2/9] 部署私钥到 Windows 用户目录"
 
-# export 给后续 docker compose 插值用（docker-compose.yml 的 Windows 桌面挂载
+# export 给后续 docker compose 插值用（docker-compose.yml 的容器环境变量
 # 依赖 ${WINDOWS_USERNAME}；不 export 的话子进程 compose 看不到该变量）
 # WSL_PROJECT_PATH 同理，使本脚本自身的 compose 调用不依赖 .env 中的值
 export WINDOWS_USERNAME
 export WSL_PROJECT_PATH="$PWD"
 
-# Windows 用户目录
-WINDOWS_HOME="/mnt/c/Users/$WINDOWS_USERNAME"
+# Windows 用户目录（在脚本开头取得）
 SSH_DIR="$WINDOWS_HOME/.ssh"
 # 创建 .ssh 目录（如果不存在）
 if [ ! -d "$SSH_DIR" ]; then
@@ -492,7 +511,7 @@ done
 # 端口已最终确定（冲突重试可能递增过），写入/更新 Windows 侧 ssh config。
 # 先删旧块再追加，标记行界定范围，重复执行幂等（端口变更也会被更新）
 if [[ -n "$SSH_HOST_ALIAS" ]]; then
-    SSH_PORT_CFG=$(sed -n 's/^NODE_SSH_PORT=//p' .env | tail -1)
+    SSH_PORT_CFG=$(sed -n 's/^DEV_CONTAINER_SSH_PORT=//p' .env | tail -1)
     touch "$SSH_DIR/config"
     sed -i "/^# >>> ${SSH_HOST_ALIAS} >>>$/,/^# <<< ${SSH_HOST_ALIAS} <<<$/d" "$SSH_DIR/config"
     # 文件末尾缺少换行时补一个，避免新块粘到上一行
@@ -503,7 +522,7 @@ if [[ -n "$SSH_HOST_ALIAS" ]]; then
 # >>> ${SSH_HOST_ALIAS} >>>
 Host ${SSH_HOST_ALIAS}
     HostName localhost
-    Port ${SSH_PORT_CFG:-2222}
+    Port ${SSH_PORT_CFG:-22222}
     User root
     IdentityFile ~/.ssh/dev_container_key
 # <<< ${SSH_HOST_ALIAS} <<<
@@ -556,14 +575,14 @@ if [ -f docker-compose.yml.bak ]; then
 fi
 
 # 从 .env 读回实际生效的 SSH 端口（冲突重试可能已递增），避免多项目并行时提示错误端口
-NODE_SSH_PORT_VALUE=$(sed -n 's/^NODE_SSH_PORT=//p' .env | tail -1)
+DEV_CONTAINER_SSH_PORT_VALUE=$(sed -n 's/^DEV_CONTAINER_SSH_PORT=//p' .env | tail -1)
 
 # 最终引导：指向 UI 操作而非指令。ssh config 已让目标出现在编辑器的远程列表里，
 # 用户只需在列表中点选；兜底场景（私钥未落到标准路径、未写 config）则给出手动连接要素
 if [[ -n "$SSH_HOST_ALIAS" ]]; then
     FINAL_HINT="开发容器已开启，在编辑器的 SSH 远程连接中选择「${SSH_HOST_ALIAS}」即可进入开发"
 else
-    FINAL_HINT="开发容器已开启，请用编辑器的 SSH 远程连接 root@localhost:${NODE_SSH_PORT_VALUE:-2222}（私钥 ${KEY_FILE}，需下载到 Windows 后配置）"
+    FINAL_HINT="开发容器已开启，请用编辑器的 SSH 远程连接 root@localhost:${DEV_CONTAINER_SSH_PORT_VALUE:-22222}（私钥 ${KEY_FILE}，需下载到 Windows 后配置）"
 fi
 
 # 关闭最后一步进度行，准备输出
@@ -575,9 +594,9 @@ if [[ "$VERBOSE" == true ]]; then
     echo -e "${GREEN}=== 初始化完成 ===${NC}"
     echo -e "${BOLD}  连接信息${NC}"
     if [[ -n "$SSH_HOST_ALIAS" ]]; then
-        echo -e "    ${BOLD}SSH 入口: ${CYAN}${SSH_HOST_ALIAS}${NC}${BOLD}（localhost:${NODE_SSH_PORT_VALUE:-2222}）${NC}"
+        echo -e "    ${BOLD}SSH 入口: ${CYAN}${SSH_HOST_ALIAS}${NC}${BOLD}（localhost:${DEV_CONTAINER_SSH_PORT_VALUE:-22222}）${NC}"
     else
-        echo -e "    ${BOLD}SSH 入口: ${CYAN}localhost:${NODE_SSH_PORT_VALUE:-2222}${NC}"
+        echo -e "    ${BOLD}SSH 入口: ${CYAN}localhost:${DEV_CONTAINER_SSH_PORT_VALUE:-22222}${NC}"
     fi
     for line in "${ACTIONS[@]}"; do
         echo -e "    ${BOLD}$line${NC}"

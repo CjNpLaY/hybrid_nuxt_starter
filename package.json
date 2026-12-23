@@ -5,7 +5,8 @@
   "scripts": {
     "build": "nuxt build",
     "dev": "nuxt dev",
-    "generate": "nuxt generate",
+    "typecheck": "nuxt typecheck",
+    "generate": "nuxt generate --dotenv .env.prerender",
     "preview": "nuxt preview",
     "postinstall": "nuxt prepare",
     "addandroid": "npx cap add android",
